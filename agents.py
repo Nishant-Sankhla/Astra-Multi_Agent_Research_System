@@ -1,16 +1,65 @@
+import os
 import re
 from typing import TypedDict
+from groq import Groq
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langgraph.graph import StateGraph, END
-from tools import web_search, scrape_url 
+from tools import web_search, scrape_url
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# model setup 
-llm = ChatGroq(model="llama-3.3-70b-versatile", temperature=0)
+PREFERRED_CHAT_MODELS = [
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+    "allam-2-7b",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+]
+
+FALLBACK_CHAT_MODELS = [
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+    "allam-2-7b",
+]
+
+_NON_CHAT_PREFIXES = (
+    "whisper",
+    "canopylabs/",
+    "meta-llama/llama-prompt-guard",
+    "meta-llama/llama-guard",
+    "openai/gpt-oss-safeguard",
+)
+
+DEFAULT_MODEL = FALLBACK_CHAT_MODELS[0]
+
+
+def get_available_chat_models() -> list[str]:
+    """Return active Groq chat model IDs accessible to the configured API key."""
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        return list(FALLBACK_CHAT_MODELS)
+    try:
+        client = Groq(api_key=api_key, timeout=5.0)
+        models = [
+            m.id
+            for m in client.models.list().data
+            if getattr(m, "active", True) and not m.id.startswith(_NON_CHAT_PREFIXES)
+        ]
+        if not models:
+            return list(FALLBACK_CHAT_MODELS)
+        rank = {model_id: idx for idx, model_id in enumerate(PREFERRED_CHAT_MODELS)}
+        return sorted(models, key=lambda m: (rank.get(m, len(rank)), m))
+    except Exception:
+        return list(FALLBACK_CHAT_MODELS)
+
+
+# model setup
+llm = ChatGroq(model=DEFAULT_MODEL, temperature=0)
 
 # State
 class ResearchState(TypedDict):
@@ -26,7 +75,7 @@ class ResearchState(TypedDict):
     iterations: int
 
 def get_llm(state: ResearchState):
-    model_name = state.get("model", "llama-3.3-70b-versatile")
+    model_name = state.get("model") or DEFAULT_MODEL
     return ChatGroq(model=model_name, temperature=0)
 
 # 1st agent: Search

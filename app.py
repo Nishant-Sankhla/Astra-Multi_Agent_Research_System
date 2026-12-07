@@ -1,12 +1,13 @@
 import streamlit as st
 import time
-from agents import research_graph, chat_chain, get_chat_chain
+from agents import research_graph, chat_chain, get_chat_chain, get_available_chat_models, DEFAULT_MODEL
 import streamlit.components.v1 as components
 from fpdf import FPDF
 import markdown
 import re
 
 # ── Page config ──────────────────────────────────────────────────────────────
+st.set_page_config(page_title="Astra AI — Agentic Research System")
 
 # ── Custom CSS ────────────────────────────────────────────────────────────────
 st.markdown("""
@@ -234,8 +235,31 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ── Input Section ────────────────────────────────────────────────────────────
-if "selected_model" not in st.session_state:
-    st.session_state.selected_model = "llama-3.3-70b-versatile"
+_MODEL_LABELS = {
+    "openai/gpt-oss-120b": "GPT-OSS 120B (High Quality)",
+    "qwen/qwen3.8-27b": "Qwen 3.8 27B (Balanced / Reasoning)",
+    "openai/gpt-oss-20b": "GPT-OSS 20B (Fast / High Rate Limits)",
+    "allam-2-7b": "ALLaM 2 7B (Lightweight)",
+    "llama-3.3-70b-versatile": "Llama 3.3 70B (High Quality)",
+    "llama-3.1-8b-instant": "Llama 3.1 8B (Fast / High Rate Limits)",
+}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_model_options() -> dict[str, str]:
+    """Build display-label to Groq model-ID mapping from currently active models."""
+    models = get_available_chat_models()
+    return {_MODEL_LABELS.get(m, m): m for m in models}
+
+
+model_options = load_model_options()
+available_model_ids = list(model_options.values())
+
+if (
+    "selected_model" not in st.session_state
+    or st.session_state.selected_model not in available_model_ids
+):
+    st.session_state.selected_model = available_model_ids[0] if available_model_ids else DEFAULT_MODEL
 
 col1, col2, col3 = st.columns([1, 6, 1])
 with col2:
@@ -247,22 +271,16 @@ with col2:
     
     # Model Configuration Expander
     with st.expander("⚙️ Swarm Configuration", expanded=False):
-        model_options = {
-            "Llama 3.3 70B (High Quality)": "llama-3.3-70b-versatile",
-            "Llama 3.1 8B (Fast / High Rate Limits)": "llama-3.1-8b-instant",
-            "Mixtral 8x7B (Balanced)": "mixtral-8x7b-32768",
-            "Gemma 2 9B (Creative)": "gemma2-9b-it"
-        }
         current_model = st.session_state.selected_model
-        default_index = list(model_options.values()).index(current_model) if current_model in model_options.values() else 0
+        default_index = available_model_ids.index(current_model) if current_model in available_model_ids else 0
         
         selected_model_label = st.selectbox(
-            "Select LLM Model",
+            "Select LLM model",
             options=list(model_options.keys()),
             index=default_index
         )
         selected_model = model_options[selected_model_label]
-        st.info("💡 **Rate Limit Hint:** If you hit a daily token limit (429) for Llama 3.3 70B, choose **Llama 3.1 8B**. It is extremely fast and has very high rate limits.")
+        st.info("💡 **Rate Limit Hint:** If you hit a daily token limit (429) on a larger model, switch to a smaller fast model (such as **GPT-OSS 20B** or **Qwen 3.8 27B**) in this menu.")
         
     run_btn = st.button("Initialize Swarm")
 
@@ -329,7 +347,10 @@ if st.session_state.running and not st.session_state.done:
     
     # Stream the LangGraph
     try:
-        selected_model = st.session_state.get("selected_model", "llama-3.3-70b-versatile")
+        selected_model = st.session_state.get("selected_model", DEFAULT_MODEL)
+        if selected_model not in available_model_ids and available_model_ids:
+            selected_model = available_model_ids[0]
+            st.session_state.selected_model = selected_model
         for event in research_graph.stream({"topic": topic_val, "iterations": 0, "model": selected_model}):
             for node_name, state_update in event.items():
                 if node_name == "search_node":
@@ -375,9 +396,9 @@ if st.session_state.running and not st.session_state.done:
     except Exception as e:
         err_msg = str(e)
         if "429" in err_msg or "rate_limit" in err_msg.lower():
-            current_model_name = st.session_state.get("selected_model", "llama-3.3-70b-versatile")
+            current_model_name = st.session_state.get("selected_model", DEFAULT_MODEL)
             status.error(f"⚠️ **Rate Limit Exceeded (429):** You have hit Groq's rate limit for model `{current_model_name}`.")
-            st.info("💡 **Solution:** Expand **⚙️ Swarm Configuration** below and select **Llama 3.1 8B** (if not already selected). It is extremely fast and has very high daily token limits.")
+            st.info("💡 **Solution:** Expand **⚙️ Swarm Configuration** above and select a smaller/faster model (such as **GPT-OSS 20B** or **Qwen 3.8 27B**).")
             st.warning(f"**Raw Error Details:** {err_msg}")
         else:
             status.error(f"⚠️ A connection error occurred: {err_msg}")
@@ -504,7 +525,7 @@ if st.session_state.done and r:
             with st.chat_message("assistant"):
                 with st.spinner("Thinking..."):
                     history_str = "\\n".join([f"{m['role']}: {m['content']}" for m in st.session_state.chat_history[:-1]])
-                    selected_model = st.session_state.get("selected_model", "llama-3.3-70b-versatile")
+                    selected_model = st.session_state.get("selected_model", DEFAULT_MODEL)
                     dynamic_chat_chain = get_chat_chain(selected_model)
                     response = dynamic_chat_chain.invoke({
                         "report": r["writer"],
